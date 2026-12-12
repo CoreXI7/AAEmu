@@ -25,18 +25,7 @@ public class CSListCharacterPacket() : GamePacket(CSOffsets.CSListCharacterPacke
         // the client can ask for the list on its own logout countdown, before the server's
         // LeaveTask (same 10 s delay) has saved the character, and LoadAccount() then read the old row (Lv1 instead of Lv9).
         // Wait a short, bounded time for a pending leave to finish its save before reading the database.
-        var pendingLeave = Connection.LeaveTask;
-        if (pendingLeave != null)
-        {
-            try
-            {
-                pendingLeave.Wait(TimeSpan.FromSeconds(5));
-            }
-            catch (AggregateException)
-            {
-                // Leave was cancelled, nothing to wait for
-            }
-        }
+        WaitForPendingLeave(Connection.LeaveTask, TimeSpan.FromSeconds(5));
 
         Connection.LoadAccount();
 
@@ -68,5 +57,33 @@ public class CSListCharacterPacket() : GamePacket(CSOffsets.CSListCharacterPacke
         var houses = Connection.Houses.Values.ToArray();
         foreach (var house in houses)
             Connection.SendPacket(new SCLoginCharInfoHouse(house.OwnerId, house));
+    }
+
+    /// <summary>
+    /// Waits a bounded time for a pending leave-world task to finish. A cancelled leave is ignored,
+    /// any other failure of the task is logged; the character list is sent in all cases.
+    /// </summary>
+    /// <param name="pendingLeave">The connection's LeaveTask, can be null</param>
+    /// <param name="timeout">Longest time to wait</param>
+    /// <returns>False only if the task was still running when the timeout ran out</returns>
+    public static bool WaitForPendingLeave(Task pendingLeave, TimeSpan timeout)
+    {
+        if (pendingLeave == null)
+            return true;
+
+        try
+        {
+            return pendingLeave.Wait(timeout);
+        }
+        catch (AggregateException ex) when (ex.InnerExceptions.All(e => e is OperationCanceledException))
+        {
+            // Leave was cancelled, nothing to wait for
+            return true;
+        }
+        catch (AggregateException ex)
+        {
+            Logger.Error(ex, "Pending leave-world task failed before the character list was loaded");
+            return true;
+        }
     }
 }
