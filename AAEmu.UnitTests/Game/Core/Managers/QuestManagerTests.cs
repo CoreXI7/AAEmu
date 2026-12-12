@@ -2,7 +2,11 @@
 using AAEmu.Game.Core.Managers.World;
 using AAEmu.Game.Models.Game.Char;
 using AAEmu.Game.Models.Game.Quests;
+using AAEmu.Game.Models.Game.Quests.Acts;
+using AAEmu.Game.Models.Game.Quests.Static;
+using AAEmu.Game.Models.Game.Quests.Templates;
 using AAEmu.Game.Models.Tasks.Quests;
+using Microsoft.Data.Sqlite;
 
 namespace AAEmu.UnitTests.Game.Core.Managers;
 
@@ -535,6 +539,221 @@ public class QuestManagerTests
 
     // Note: RemoveQuestTimer with questId=0 has a dependency on TaskManager singleton
     // which requires DI setup. This test is skipped for unit testing.
+
+    #endregion
+
+    #region GetQuestIdFromStarterItem Tests
+
+    private const uint StarterItemId = 30863;
+    private const uint MappedQuestId = 6108;
+
+    private static Dictionary<TKey, TValue> GetPrivateDictionary<TKey, TValue>(QuestManager manager, string fieldName)
+    {
+        var field = typeof(QuestManager).GetField(fieldName, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        return (Dictionary<TKey, TValue>)field!.GetValue(manager);
+    }
+
+    /// <summary>
+    /// QuestManager with the QuestActConAcceptItem lookup initialized (empty) like after Load()
+    /// </summary>
+    private static QuestManager CreateStarterItemManager()
+    {
+        var manager = CreateManager();
+        GetPrivateDictionary<string, Dictionary<uint, QuestActTemplate>>(manager, "_actTemplatesByDetailType")
+            .Add("QuestActConAcceptItem", new Dictionary<uint, QuestActTemplate>());
+        return manager;
+    }
+
+    private static QuestTemplate AddQuest(QuestManager manager, uint questId)
+    {
+        var quest = new QuestTemplate { Id = questId };
+        GetPrivateDictionary<uint, QuestTemplate>(manager, "_questTemplates").Add(questId, quest);
+        return quest;
+    }
+
+    private static QuestComponentTemplate AddComponent(QuestTemplate quest, uint componentId, QuestComponentKind kind, params Func<QuestComponentTemplate, QuestActTemplate>[] acts)
+    {
+        var component = new QuestComponentTemplate(quest) { Id = componentId, KindId = kind };
+        foreach (var createAct in acts)
+            component.ActTemplates.Add(createAct(component));
+        quest.Components.Add(componentId, component);
+        return component;
+    }
+
+    private static void MapItemToQuest(QuestManager manager, uint itemId, uint questId)
+    {
+        GetPrivateDictionary<uint, uint>(manager, "_itemAcceptQuests").Add(itemId, questId);
+    }
+
+    [Test]
+    public async Task GetQuestIdFromStarterItem_StartActAcceptsThisItem_ReturnsThatQuest()
+    {
+        var manager = CreateStarterItemManager();
+        var quest = AddQuest(manager, 100);
+        var component = AddComponent(quest, 1000, QuestComponentKind.Start,
+            c => new QuestActConAcceptItem(c) { DetailId = 5000, ItemId = StarterItemId });
+        GetPrivateDictionary<string, Dictionary<uint, QuestActTemplate>>(manager, "_actTemplatesByDetailType")["QuestActConAcceptItem"]
+            .Add(5000, component.ActTemplates[0]);
+        // A different item_accept_quests row must not override the quest found by the act
+        AddComponent(AddQuest(manager, MappedQuestId), 2000, QuestComponentKind.Start);
+        MapItemToQuest(manager, StarterItemId, MappedQuestId);
+
+        var result = manager.GetQuestIdFromStarterItem(StarterItemId);
+
+        await Assert.That(result).IsEqualTo(100u);
+    }
+
+    [Test]
+    public async Task GetQuestIdFromStarterItem_NoAcceptItemActAndNoMapping_ReturnsZero()
+    {
+        var manager = CreateStarterItemManager();
+
+        var result = manager.GetQuestIdFromStarterItem(StarterItemId);
+
+        await Assert.That(result).IsEqualTo(0u);
+    }
+
+    [Test]
+    public async Task GetQuestIdFromStarterItem_MappedQuestNotLoaded_ReturnsZero()
+    {
+        var manager = CreateStarterItemManager();
+        MapItemToQuest(manager, StarterItemId, MappedQuestId);
+
+        var result = manager.GetQuestIdFromStarterItem(StarterItemId);
+
+        await Assert.That(result).IsEqualTo(0u);
+    }
+
+    [Test]
+    public async Task GetQuestIdFromStarterItem_MappedQuestStartWithoutAcceptorCheck_ReturnsMappedQuest()
+    {
+        // Like 30863 -> 6108: Start has QuestActCheckTimer and QuestActConAcceptComponent only
+        var manager = CreateStarterItemManager();
+        var quest = AddQuest(manager, MappedQuestId);
+        AddComponent(quest, 1000, QuestComponentKind.Start,
+            c => new QuestActCheckTimer(c),
+            c => new QuestActConAcceptComponent(c));
+        MapItemToQuest(manager, StarterItemId, MappedQuestId);
+
+        var result = manager.GetQuestIdFromStarterItem(StarterItemId);
+
+        await Assert.That(result).IsEqualTo(MappedQuestId);
+    }
+
+    [Test]
+    public async Task GetQuestIdFromStarterItem_MappedQuestStartComponentWithoutActs_ReturnsMappedQuest()
+    {
+        // Like 34767 -> 6621: the Start component has no acts
+        var manager = CreateStarterItemManager();
+        AddComponent(AddQuest(manager, MappedQuestId), 1000, QuestComponentKind.Start);
+        MapItemToQuest(manager, StarterItemId, MappedQuestId);
+
+        var result = manager.GetQuestIdFromStarterItem(StarterItemId);
+
+        await Assert.That(result).IsEqualTo(MappedQuestId);
+    }
+
+    [Test]
+    public async Task GetQuestIdFromStarterItem_MappedQuestStartNeedsNpc_ReturnsZero()
+    {
+        // Like 30339 -> 5685
+        var manager = CreateStarterItemManager();
+        AddComponent(AddQuest(manager, MappedQuestId), 1000, QuestComponentKind.Start,
+            c => new QuestActConAcceptNpc(c));
+        MapItemToQuest(manager, StarterItemId, MappedQuestId);
+
+        var result = manager.GetQuestIdFromStarterItem(StarterItemId);
+
+        await Assert.That(result).IsEqualTo(0u);
+    }
+
+    [Test]
+    public async Task GetQuestIdFromStarterItem_MappedQuestStartNeedsOtherItem_ReturnsZero()
+    {
+        // Like 29837 -> 5402, whose Start wants item 28126
+        var manager = CreateStarterItemManager();
+        AddComponent(AddQuest(manager, MappedQuestId), 1000, QuestComponentKind.Start,
+            c => new QuestActConAcceptItem(c) { ItemId = 28126 });
+        MapItemToQuest(manager, StarterItemId, MappedQuestId);
+
+        var result = manager.GetQuestIdFromStarterItem(StarterItemId);
+
+        await Assert.That(result).IsEqualTo(0u);
+    }
+
+    [Test]
+    public async Task GetQuestIdFromStarterItem_StartComponentHasItemGainForThisItemOrNpc_ReturnsMappedQuest()
+    {
+        // The acts of a Start component are OR checks, so the item act alone can pass
+        var manager = CreateStarterItemManager();
+        AddComponent(AddQuest(manager, MappedQuestId), 1000, QuestComponentKind.Start,
+            c => new QuestActConAcceptItemGain(c) { ItemId = StarterItemId },
+            c => new QuestActConAcceptNpc(c));
+        MapItemToQuest(manager, StarterItemId, MappedQuestId);
+
+        var result = manager.GetQuestIdFromStarterItem(StarterItemId);
+
+        await Assert.That(result).IsEqualTo(MappedQuestId);
+    }
+
+    [Test]
+    public async Task GetQuestIdFromStarterItem_OneOfTwoStartComponentsCanNeverPass_ReturnsZero()
+    {
+        // Every Start component must pass, so one impossible component blocks the quest
+        var manager = CreateStarterItemManager();
+        var quest = AddQuest(manager, MappedQuestId);
+        AddComponent(quest, 1000, QuestComponentKind.Start,
+            c => new QuestActConAcceptItemGain(c) { ItemId = StarterItemId });
+        AddComponent(quest, 1001, QuestComponentKind.Start,
+            c => new QuestActConAcceptNpc(c),
+            c => new QuestActConAcceptSphere(c));
+        MapItemToQuest(manager, StarterItemId, MappedQuestId);
+
+        var result = manager.GetQuestIdFromStarterItem(StarterItemId);
+
+        await Assert.That(result).IsEqualTo(0u);
+    }
+
+    [Test]
+    public async Task GetQuestIdFromStarterItem_NpcActOutsideStartStep_ReturnsMappedQuest()
+    {
+        // Only the Start step is checked; an NPC in a later step does not block the quest
+        var manager = CreateStarterItemManager();
+        var quest = AddQuest(manager, MappedQuestId);
+        AddComponent(quest, 1000, QuestComponentKind.Start,
+            c => new QuestActConAcceptItem(c) { ItemId = StarterItemId });
+        AddComponent(quest, 1001, QuestComponentKind.Ready,
+            c => new QuestActConAcceptNpc(c));
+        MapItemToQuest(manager, StarterItemId, MappedQuestId);
+
+        var result = manager.GetQuestIdFromStarterItem(StarterItemId);
+
+        await Assert.That(result).IsEqualTo(MappedQuestId);
+    }
+
+    [Test]
+    public async Task LoadItemAcceptQuests_SameItemInTwoRows_KeepsFirstRow()
+    {
+        var manager = CreateManager();
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        connection.Open();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText =
+                "CREATE TABLE item_accept_quests (id INT, item_id INT, quest_id INT);" +
+                "INSERT INTO item_accept_quests VALUES (1, 30863, 6108), (2, 30863, 28), (3, 34767, 6621);";
+            command.ExecuteNonQuery();
+        }
+
+        typeof(QuestManager)
+            .GetMethod("LoadItemAcceptQuests", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .Invoke(manager, [connection]);
+
+        var itemAcceptQuests = GetPrivateDictionary<uint, uint>(manager, "_itemAcceptQuests");
+        await Assert.That(itemAcceptQuests.Count).IsEqualTo(2);
+        await Assert.That(itemAcceptQuests[30863u]).IsEqualTo(6108u);
+        await Assert.That(itemAcceptQuests[34767u]).IsEqualTo(6621u);
+    }
 
     #endregion
 }
