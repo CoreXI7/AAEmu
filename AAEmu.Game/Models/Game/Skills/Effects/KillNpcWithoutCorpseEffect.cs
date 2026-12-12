@@ -39,21 +39,34 @@ public class KillNpcWithoutCorpseEffect : EffectTemplate
             if (npcs == null) { return; }
             // a kill without corpse (not a vanish) still counts as a kill for quest hunt objectives.
             // Nymph Queen Lympheroda (9385) leaves this way at 50% health (skill 16308, buff 2680) and quest 2008 needs her
-            // hunted (QuestActObjMonsterHunt 535), so credit the players who damaged her (the Tag Share contributor list of Npc.DoDie).
+            // hunted (QuestActObjMonsterHunt 535), so credit the same players Npc.DoDie credits: the tag owners, plus every
+            // contributor only when TagShareEnabled is set.
             // Only the NPC really removed here gets credit: it must be the effect's target, have the effect's template and a
             // spawner (RemoveEffectsAndDelete does nothing without one). This keeps stand-in NPCs from GetNpcByTemplateId and
             // buffs with one trigger per template (2647) from giving false or double credit.
             if (caster is Npc killedNpc && !killedNpc.IsDead && killedNpc.TemplateId == NpcId && killedNpc.Spawner != null &&
                 target?.ObjId == killedNpc.ObjId)
             {
-                foreach (var contributor in killedNpc.CharacterTagging.GetAllContributors(LootingContainer.MaxLootingRange))
-                    QuestManager.Instance.DoOnMonsterHuntEvents(contributor, killedNpc);
+                foreach (var player in GetHuntCreditPlayers(killedNpc, AppConfiguration.Instance.World.TagShareEnabled))
+                    QuestManager.Instance.DoOnMonsterHuntEvents(player, killedNpc);
             }
             foreach (var npc in npcs.Where(npc => npc.TemplateId == NpcId))
             {
                 RemoveEffectsAndDelete((Unit)caster);
             }
         }
+    }
+
+    /// <summary>
+    /// Players that get monster hunt credit when <paramref name="npc"/> is removed without a corpse, following the
+    /// credit rules of Npc.DoDie: the tag owners, plus all contributors in looting range when Tag Share is enabled.
+    /// </summary>
+    public static HashSet<Character> GetHuntCreditPlayers(Npc npc, bool tagShareEnabled)
+    {
+        var players = npc.GetEligibleTagPlayers();
+        if (tagShareEnabled)
+            players.UnionWith(npc.CharacterTagging.GetAllContributors(LootingContainer.MaxLootingRange));
+        return players;
     }
 
     private static void RemoveEffectsAndDelete(Unit unit)

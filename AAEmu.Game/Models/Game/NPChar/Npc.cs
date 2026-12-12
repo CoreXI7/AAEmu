@@ -836,10 +836,12 @@ public partial class Npc : Unit
         //Equip = new Item[28];
     }
 
-    public override void DoDie(BaseUnit killer, KillReason killReason)
+    /// <summary>
+    /// Players that own the kill rights of this NPC: the tagging team's members in looting range,
+    /// or the tagging player. Contributors without tag rights are not included (see Tag Share in DoDie).
+    /// </summary>
+    public HashSet<Character> GetEligibleTagPlayers()
     {
-        DeadTime = DateTime.UtcNow;
-
         var eligiblePlayers = new HashSet<Character>();
         if (CharacterTagging.TagTeam != 0)
         {
@@ -870,6 +872,15 @@ public partial class Npc : Unit
             //A player has tag rights
             eligiblePlayers.Add(CharacterTagging.Tagger);
         }
+
+        return eligiblePlayers;
+    }
+
+    public override void DoDie(BaseUnit killer, KillReason killReason)
+    {
+        DeadTime = DateTime.UtcNow;
+
+        var eligiblePlayers = GetEligibleTagPlayers();
 
         // Logger.Warn($"Eligible killers count is {eligiblePlayers.Count }");
 
