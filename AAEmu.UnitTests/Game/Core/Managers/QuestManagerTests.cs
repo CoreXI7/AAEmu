@@ -1,7 +1,10 @@
 ﻿using AAEmu.Game.Core.Managers;
 using AAEmu.Game.Core.Managers.World;
+using AAEmu.Game.Core.Network.Game;
 using AAEmu.Game.Models.Game.Char;
 using AAEmu.Game.Models.Game.Quests;
+using AAEmu.Game.Models.Game.Quests.Static;
+using AAEmu.Game.Models.Game.Quests.Templates;
 using AAEmu.Game.Models.Tasks.Quests;
 
 namespace AAEmu.UnitTests.Game.Core.Managers;
@@ -366,6 +369,78 @@ public class QuestManagerTests
         mockTaskManager
             .Schedule(Any<AAEmu.Game.Models.Tasks.Task>(), Any<TimeSpan?>(), Any<TimeSpan?>(), Any<int>())
             .WasCalled(Times.Once);
+    }
+
+    #endregion
+
+    #region DoQueuedEvaluations Tests
+
+    [Test]
+    public async Task DoQueuedEvaluations_QuestThrows_StillEvaluatesNextQuestInQueue()
+    {
+        var manager = CreateManager();
+
+        // No template, so evaluating its Progress step throws inside RunCurrentStep
+        var throwingQuest = CreateQueuedQuest(Mock.Of<ICharacter>().Object, null, 1u);
+
+        // A LetItDone quest never completes in its Progress step, so evaluating it only sends a progress update
+        var nextOwner = Mock.Of<ICharacter>();
+        var nextTemplate = Mock.Of<IQuestTemplate>();
+        nextTemplate.Components.Returns(new Dictionary<uint, QuestComponentTemplate>());
+        nextTemplate.LetItDone.Returns(true);
+        var nextQuest = CreateQueuedQuest(nextOwner.Object, nextTemplate.Object, 2u);
+
+        manager.EnqueueEvaluation(throwingQuest);
+        manager.EnqueueEvaluation(nextQuest);
+
+        await Assert.That(() => manager.DoQueuedEvaluations()).ThrowsNothing();
+        nextOwner.SendPacket(Any<GamePacket>()).WasCalled(Times.Once);
+    }
+
+    [Test]
+    public void DoQueuedEvaluations_QuestThrows_DrainsQueueSoNextEnqueueSchedulesNewRun()
+    {
+        var mockTaskManager = Mock.Of<ITaskManager>();
+        mockTaskManager
+            .Schedule(Any<AAEmu.Game.Models.Tasks.Task>(), Any<TimeSpan?>(), Any<TimeSpan?>(), Any<int>())
+            .Returns(true);
+        var manager = CreateManager(taskManager: mockTaskManager.Object);
+        var owner = Mock.Of<ICharacter>().Object;
+
+        // Two quests that throw: the first schedules the run, the second waits behind it
+        manager.EnqueueEvaluation(CreateQueuedQuest(owner, null, 1u));
+        manager.EnqueueEvaluation(CreateQueuedQuest(owner, null, 2u));
+        try
+        {
+            manager.DoQueuedEvaluations();
+        }
+        catch (NullReferenceException)
+        {
+            // checked below: a quest left in the queue stops every later EnqueueEvaluation from scheduling a run
+        }
+
+        // EnqueueEvaluation only schedules a new run when the queue is empty
+        manager.EnqueueEvaluation(CreateQueuedQuest(owner, null, 3u));
+
+        mockTaskManager
+            .Schedule(Any<AAEmu.Game.Models.Tasks.Task>(), Any<TimeSpan?>(), Any<TimeSpan?>(), Any<int>())
+            .WasCalled(Times.Exactly(2));
+    }
+
+    private static Quest CreateQueuedQuest(ICharacter owner, IQuestTemplate template, uint templateId)
+    {
+        var quest = new Quest(
+            template,
+            owner,
+            Mock.Of<IQuestManager>().Object,
+            Mock.Of<ITaskManager>().Object,
+            Mock.Of<ISkillManager>().Object,
+            Mock.Of<IExpressTextManager>().Object,
+            Mock.Of<IWorldManager>().Object)
+        { TemplateId = templateId };
+        quest.Step = QuestComponentKind.Progress;
+        quest.QuestSteps.Add(QuestComponentKind.Progress, new QuestStep(QuestComponentKind.Progress, quest));
+        return quest;
     }
 
     #endregion
