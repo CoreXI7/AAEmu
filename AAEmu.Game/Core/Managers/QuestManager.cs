@@ -286,18 +286,29 @@ public partial class QuestManager(ITaskManager taskManager, IZoneManager zoneMan
         // item_accept_quests: some starter items (e.g. 30863) have no QuestActConAcceptItem, so
         // the lookup above found nothing and AcceptQuestEffect fell back to skill 11141's generic quest 28 (which needs an NPC
         // and never started). Use the client's item_accept_quests row instead, but only if that quest exists in this data and
-        // its Start step has no acceptor check that an item-started quest can never pass: a different starter item (e.g.
-        // 29837-29840 -> 5402 wants item 28126), an NPC (30339 -> 5685), a sphere (28620 -> 5491), a doodad or a skill.
+        // its Start step can pass for an item-started quest. QuestComponent.RunComponent ORs the acts of a Start component
+        // and QuestStep.RunComponents needs every component, so the quest is skipped only if some Start component has acts and
+        // all of them are acceptor checks an item start can never pass: a different starter item (e.g. 29837-29840 -> 5402
+        // wants item 28126), an NPC (30339 -> 5685), a sphere (28620 -> 5491), a doodad or a skill.
         // Accepting such a quest would only leave it stuck at its Start step, so those keep the old behaviour.
         if (_itemAcceptQuests.TryGetValue(itemTemplateId, out var questId) &&
             _questTemplates.TryGetValue(questId, out var fallbackQuest) &&
-            !fallbackQuest.GetComponents(QuestComponentKind.Start).SelectMany(c => c.ActTemplates).Any(act =>
-                (act is QuestActConAcceptItem acceptItem && acceptItem.ItemId != itemTemplateId) ||
-                (act is QuestActConAcceptItemGain acceptItemGain && acceptItemGain.ItemId != itemTemplateId) ||
-                act is QuestActConAcceptNpc or QuestActConAcceptNpcEmotion or QuestActConAcceptNpcKill or
-                    QuestActConAcceptSphere or QuestActConAcceptDoodad or QuestActConAcceptSkill))
+            !fallbackQuest.GetComponents(QuestComponentKind.Start).Any(component =>
+                component.ActTemplates.Count > 0 &&
+                component.ActTemplates.All(act => IsStartActImpossibleFromItem(act, itemTemplateId))))
             return questId;
         return 0;
+    }
+
+    /// <summary>
+    /// True for a Start act that can never pass when the quest is started by using item <paramref name="itemTemplateId"/>
+    /// </summary>
+    private static bool IsStartActImpossibleFromItem(QuestActTemplate act, uint itemTemplateId)
+    {
+        return (act is QuestActConAcceptItem acceptItem && acceptItem.ItemId != itemTemplateId) ||
+               (act is QuestActConAcceptItemGain acceptItemGain && acceptItemGain.ItemId != itemTemplateId) ||
+               act is QuestActConAcceptNpc or QuestActConAcceptNpcEmotion or QuestActConAcceptNpcKill or
+                   QuestActConAcceptSphere or QuestActConAcceptDoodad or QuestActConAcceptSkill;
     }
 
     // item_accept_quests: client table item_id -> quest_id (first row per item wins)
